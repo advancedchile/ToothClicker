@@ -3,6 +3,33 @@ const SB_URL = 'https://yildqfjmxmxjqlkvemuk.supabase.co';
 const SB_KEY = 'sb_publishable_Uz80b3C37riyF9WXBcSFLw_p1TlFDj9';
 
 const _supabase = typeof supabase !== 'undefined' ? supabase.createClient(SB_URL, SB_KEY) : null;
+window._supabase = _supabase;
+
+const LOCAL_FALLBACK_TEMPLATE = 'templates/plantilla-mpkhffgx829bw.json';
+window.__supabaseOffline = false;
+
+function isNetworkErr(e) {
+  const msg = String(e?.message || e || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('err_name_not_resolved') ||
+    msg.includes('enotfound') ||
+    msg.includes('network request failed') ||
+    msg.includes('fetch') ||
+    msg.includes('no supabase') ||
+    msg.includes('supabase not initialized')
+  );
+}
+
+function markCloudStatus(err) {
+  if (!err) {
+    window.__supabaseOffline = false;
+  } else if (isNetworkErr(err)) {
+    window.__supabaseOffline = true;
+  }
+}
 
 // Clean /assets/ to assets/ recursively for configurations
 function sanitizePaths(obj) {
@@ -26,17 +53,17 @@ async function cloudFetchLeaderboard() {
   try {
     if (!_supabase) throw new Error('Supabase not initialized');
     
-    // Fetch scores with cache-buster
+    // Fetch top 100 players
     const { data: players, error } = await _supabase
       .from('players')
       .select('*')
       .order('prestige_count', { ascending: false })
       .order('level', { ascending: false })
       .order('total_earned', { ascending: false })
-      .neq('name', 'cache-buster-' + Date.now()) // Force unique query
       .limit(100);
 
     if (error) throw error;
+    markCloudStatus(null);
 
     // Fetch last reset from settings
     const { data: setRes } = await _supabase.from('settings').select('value').eq('key', 'lastResetAt').single();
@@ -80,8 +107,9 @@ async function cloudFetchLeaderboard() {
 
     return { ok: true, scores, lastResetAt };
   } catch (e) { 
-    console.error("Leaderboard fetch error:", e);
-    return { ok: false, error: e.message || 'network', scores: [], lastResetAt: 0 }; 
+    markCloudStatus(e);
+    if (!window.__supabaseOffline) console.error("Leaderboard fetch error:", e);
+    return { ok: false, error: e.message || 'network', isNetworkError: isNetworkErr(e), scores: [], lastResetAt: 0 }; 
   }
 }
 
@@ -108,11 +136,12 @@ async function cloudSubmitScore(entry) {
       throw new Error(error ? error.message : data.error);
     }
     
-    console.log('[Cloud] Save OK for', entry.name);
+    markCloudStatus(null);
     return { ok: true };
   } catch (e) { 
-    console.error("[Cloud] Save EXCEPTION for", entry.name, ":", e);
-    return { ok: false, error: e.message || 'network' }; 
+    markCloudStatus(e);
+    if (!window.__supabaseOffline) console.error("[Cloud] Save EXCEPTION for", entry.name, ":", e);
+    return { ok: false, error: e.message || 'network', isNetworkError: isNetworkErr(e) }; 
   }
 }
 
@@ -130,6 +159,7 @@ async function cloudAuthenticate(name, password) {
     if (error) throw new Error(error.message);
     if (!res || !res.ok) throw new Error(res ? res.error : 'User not found');
     
+    markCloudStatus(null);
     const data = res.player;
 
     let sd = data.save_data;
@@ -155,7 +185,8 @@ async function cloudAuthenticate(name, password) {
       }
     };
   } catch (e) {
-    return { ok: false, error: e.message };
+    markCloudStatus(e);
+    return { ok: false, error: e.message, isNetworkError: isNetworkErr(e) };
   }
 }
 
@@ -180,11 +211,13 @@ async function cloudRegister(name, password, initialData = {}) {
     if (error) throw new Error(error.message);
     if (!res || !res.ok) throw new Error(res ? res.error : 'Registro fallido');
     
+    markCloudStatus(null);
     console.log('[Cloud] Register OK for', name);
     return { ok: true, sessionId };
   } catch (e) {
+    markCloudStatus(e);
     console.error('[Cloud] Register FAILED for', name, ':', e);
-    return { ok: false, error: e.message };
+    return { ok: false, error: e.message, isNetworkError: isNetworkErr(e) };
   }
 }
 
@@ -193,6 +226,7 @@ async function cloudFetchPlayer(name) {
     if (!_supabase) throw new Error('No Supabase');
     const { data, error } = await _supabase.from('players').select('*').eq('name', name).single();
     if (error) throw error;
+    markCloudStatus(null);
     
     let sd = data.save_data;
     if (typeof sd === 'string') { try { sd = JSON.parse(sd); } catch(e) {} }
@@ -204,7 +238,10 @@ async function cloudFetchPlayer(name) {
         sessionId: sd ? sd.sessionId : null
       } 
     };
-  } catch (e) { return { ok: false, error: e.message }; }
+  } catch (e) {
+    markCloudStatus(e);
+    return { ok: false, error: e.message, isNetworkError: isNetworkErr(e) };
+  }
 }
 
 async function cloudDeleteScore(name, password = null, adminPassword = null) {
@@ -223,7 +260,7 @@ async function cloudDeleteScore(name, password = null, adminPassword = null) {
 
 // ── Google Auth ─────────────────────────────────────────────────────────────
 async function cloudLoginWithGoogle() {
-  if (!_supabase) return { ok: false, error: 'No Supabase' };
+  if (!_supabase) return { ok: false, error: 'No Supabase', isNetworkError: true };
   try {
     const { data, error } = await _supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -234,7 +271,8 @@ async function cloudLoginWithGoogle() {
     if (error) throw error;
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: e.message };
+    markCloudStatus(e);
+    return { ok: false, error: e.message, isNetworkError: isNetworkErr(e) };
   }
 }
 
@@ -349,6 +387,15 @@ async function cloudDeleteFeedback(timestamp) {
   try {
     if (!_supabase) return { ok: false };
     const { error } = await _supabase.from('feedback').delete().eq('created_at', new Date(timestamp).toISOString());
+    if (error) throw error;
+    return { ok: true };
+  } catch (e) { return { ok: false, error: e.message }; }
+}
+
+async function cloudClearAllFeedback() {
+  try {
+    if (!_supabase) return { ok: false };
+    const { error } = await _supabase.from('feedback').delete().neq('id', '00000000-0000-0000-0000-000000000000');
     if (error) throw error;
     return { ok: true };
   } catch (e) { return { ok: false, error: e.message }; }
@@ -544,6 +591,7 @@ Object.assign(window, {
   cloudFetchPlayerByAuth,
   cloudFetchFeedback,
   cloudDeleteFeedback,
+  cloudClearAllFeedback,
   cloudLoadCustomMessages,
   cloudSaveCustomMessages,
   cloudClearAllPlayers,
@@ -557,26 +605,49 @@ Object.assign(window, {
   cloudSaveVersionHistory
 });
 
+async function fetchLocalFallbackTemplate() {
+  try {
+    const res = await fetch(LOCAL_FALLBACK_TEMPLATE);
+    if (!res.ok) return null;
+    const content = await res.json();
+    return sanitizePaths(content);
+  } catch (e) {
+    return null;
+  }
+}
+
 window.cloudFetchGameContent = async function() {
   try {
-    if (!_supabase) return { ok: true, content: null };
+    if (!_supabase) {
+      const localTpl = await fetchLocalFallbackTemplate();
+      return { ok: true, content: localTpl, source: 'local-fallback' };
+    }
     const { data, error } = await _supabase.from('settings').select('value').eq('key', 'game_content').single();
     if (error) {
-      if (error.code === 'PGRST116') return { ok: true, content: null }; 
-      return { ok: false, error: error.message };
+      if (error.code === 'PGRST116') {
+        const localTpl = await fetchLocalFallbackTemplate();
+        return { ok: true, content: localTpl, source: 'local-fallback' };
+      }
+      throw error;
     }
     
+    markCloudStatus(null);
     if (data.value && data.value.useExternalTemplate && data.value.path) {
       // It's an external template! Fetch it.
-      const res = await fetch(data.value.path);
-      if (!res.ok) throw new Error("Failed to load external template from " + data.value.path);
+      const cleanPath = data.value.path.startsWith('/') ? data.value.path.slice(1) : data.value.path;
+      const res = await fetch(cleanPath);
+      if (!res.ok) throw new Error("Failed to load external template from " + cleanPath);
       const content = await res.json();
-      return { ok: true, content: content };
+      return { ok: true, content: sanitizePaths(content) };
     }
     
-    return { ok: true, content: data.value };
+    return { ok: true, content: sanitizePaths(data.value) };
   } catch (e) {
-    return { ok: false, error: e.message };
+    markCloudStatus(e);
+    console.warn("[Cloud] Falling back to local template due to:", e?.message || e);
+    const localTpl = await fetchLocalFallbackTemplate();
+    if (localTpl) return { ok: true, content: localTpl, source: 'local-fallback' };
+    return { ok: false, error: e.message, isNetworkError: isNetworkErr(e) };
   }
 };
 

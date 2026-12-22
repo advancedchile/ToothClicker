@@ -614,6 +614,7 @@ function ThreeClinicMap({ state, onAssetAction }) {
       }
 
       renderer.dispose();
+      try { renderer.forceContextLoss(); } catch (e) {}
       if (containerRef.current && renderer.domElement) {
         containerRef.current.removeChild(renderer.domElement);
       }
@@ -2108,6 +2109,7 @@ function ThreeAdminClinicMap({ tiles, areas, mapAreas, activeTool, isAreaCollidi
       });
 
       renderer.dispose();
+      try { renderer.forceContextLoss(); } catch (e) {}
       if (containerRef.current && renderer.domElement) {
         containerRef.current.removeChild(renderer.domElement);
       }
@@ -2584,27 +2586,175 @@ function ThreeAdminClinicMap({ tiles, areas, mapAreas, activeTool, isAreaCollidi
 
 window.ThreeAdminClinicMap = ThreeAdminClinicMap;
 
-window.GLBPreview = GLBPreview;
+// Shared offscreen thumbnail renderer & cache for GLBPreview to avoid WebGL context exhaustion
+const __glbThumbCache = new Map();
+const __glbThumbQueue = [];
+let __glbThumbProcessing = false;
+let __glbSharedRenderer = null;
+let __glbSharedLoader = null;
+
+function __getSharedGLBResources() {
+  if (!window.THREE) return null;
+  if (!__glbSharedRenderer) {
+    __glbSharedRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    __glbSharedRenderer.outputEncoding = THREE.sRGBEncoding;
+    __glbSharedRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+    __glbSharedRenderer.toneMappingExposure = 0.85;
+  }
+  if (!__glbSharedLoader) {
+    __glbSharedLoader = new THREE.GLTFLoader();
+    if (window.THREE.DRACOLoader) {
+      const dracoLoader = new window.THREE.DRACOLoader();
+      dracoLoader.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/libs/draco/');
+      __glbSharedLoader.setDRACOLoader(dracoLoader);
+    }
+  }
+  return { renderer: __glbSharedRenderer, loader: __glbSharedLoader };
+}
+
+function __disposeSceneResources(scene) {
+  scene.traverse((child) => {
+    if (child.isMesh) {
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        const disposeMat = (mat) => {
+          if (mat.map) mat.map.dispose();
+          if (mat.lightMap) mat.lightMap.dispose();
+          if (mat.bumpMap) mat.bumpMap.dispose();
+          if (mat.normalMap) mat.normalMap.dispose();
+          if (mat.specularMap) mat.specularMap.dispose();
+          if (mat.envMap) mat.envMap.dispose();
+          mat.dispose();
+        };
+        if (Array.isArray(child.material)) child.material.forEach(disposeMat);
+        else disposeMat(child.material);
+      }
+    }
+  });
+}
+
+function __processGLBThumbQueue() {
+  if (__glbThumbProcessing || __glbThumbQueue.length === 0) return;
+  const res = __getSharedGLBResources();
+  if (!res) return;
+  __glbThumbProcessing = true;
+  const job = __glbThumbQueue.shift();
+
+  if (__glbThumbCache.has(job.key)) {
+    job.resolve(__glbThumbCache.get(job.key));
+    __glbThumbProcessing = false;
+    __processGLBThumbQueue();
+    return;
+  }
+
+  const { renderer, loader } = res;
+  const renderSize = Math.min(256, Math.max(64, job.size * 2));
+  renderer.setSize(renderSize, renderSize, false);
+
+  const scene = new THREE.Scene();
+  scene.background = null;
+
+  let camera;
+  if (job.isometric) {
+    camera = new THREE.OrthographicCamera(-100, 100, 100, -100, 0.1, 1000);
+    camera.position.set(100, 100, 100);
+    camera.lookAt(0, 0, 0);
+  } else {
+    camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+    camera.position.set(0, 50, 150);
+    camera.lookAt(0, 0, 0);
+  }
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.28));
+  const hemiLight = new THREE.HemisphereLight(0xffffff, 0xd4e2f5, 0.35);
+  scene.add(hemiLight);
+  const dirLight = new THREE.DirectionalLight(0xffffff, 0.55);
+  dirLight.position.set(5, 10, 7);
+  scene.add(dirLight);
+  const backLight = new THREE.DirectionalLight(0xf0f6ff, 0.2);
+  backLight.position.set(-5, -5, -5);
+  scene.add(backLight);
+
+  loader.load(
+    job.url,
+    (gltf) => {
+      try {
+        const model = gltf.scene;
+        const box = new THREE.Box3().setFromObject(model);
+        const dim = box.getSize(new THREE.Vector3());
+        const maxDim = Math.max(dim.x, dim.y, dim.z) || 1;
+        const scale = (job.isometric ? 80 : 50) * job.scaleMultiplier / maxDim;
+        model.scale.set(scale, scale, scale);
+        const center = box.getCenter(new THREE.Vector3());
+        model.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
+        model.rotation.y = job.flipX ? 0 : Math.PI;
+        scene.add(model);
+
+        renderer.clear();
+        renderer.render(scene, camera);
+        const dataUrl = renderer.domElement.toDataURL('image/png');
+        __glbThumbCache.set(job.key, dataUrl);
+        __disposeSceneResources(scene);
+        job.resolve(dataUrl);
+      } catch (e) {
+        __disposeSceneResources(scene);
+        job.resolve(null);
+      }
+      __glbThumbProcessing = false;
+      __processGLBThumbQueue();
+    },
+    undefined,
+    () => {
+      __disposeSceneResources(scene);
+      job.resolve(null);
+      __glbThumbProcessing = false;
+      __processGLBThumbQueue();
+    }
+  );
+}
+
+function __renderGLBThumbnail(url, flipX, size, isometric, scaleMultiplier) {
+  const key = `${url}|${!!flipX}|${size}|${!!isometric}|${scaleMultiplier}`;
+  if (__glbThumbCache.has(key)) {
+    return Promise.resolve(__glbThumbCache.get(key));
+  }
+  return new Promise((resolve) => {
+    __glbThumbQueue.push({ key, url, flipX, size, isometric, scaleMultiplier, resolve });
+    __processGLBThumbQueue();
+  });
+}
+
 function GLBPreview({ url, flipX, size = 72, is3D = false, autoRotate = true, isometric = false, scaleMultiplier = 1 }) {
   const containerRef = useRef(null);
+  const is3DUrl = (u, flag) => u && !u.startsWith('data:image/') && (u.includes('.glb') || u.includes('.gltf') || u.startsWith('data:') || flag);
+  const is3DAsset = !!(url && is3DUrl(url, is3D));
+  const useStaticThumb = is3DAsset && (!autoRotate || isometric || size <= 128);
+  const thumbKey = `${url}|${!!flipX}|${size}|${!!isometric}|${scaleMultiplier}`;
+  const [thumbSrc, setThumbSrc] = useState(() => (useStaticThumb ? __glbThumbCache.get(thumbKey) || null : null));
 
   useEffect(() => {
-    const is3DUrl = (u, flag) => u && !u.startsWith('data:image/') && (u.includes('.glb') || u.includes('.gltf') || u.startsWith('data:') || flag);
-    if (!containerRef.current || !url || !is3DUrl(url, is3D)) return;
+    if (!useStaticThumb) return;
+    let active = true;
+    const cached = __glbThumbCache.get(thumbKey);
+    if (cached) {
+      setThumbSrc(cached);
+      return;
+    }
+    __renderGLBThumbnail(url, flipX, size, isometric, scaleMultiplier).then((dataUrl) => {
+      if (active && dataUrl) setThumbSrc(dataUrl);
+    });
+    return () => { active = false; };
+  }, [useStaticThumb, thumbKey, url, flipX, size, isometric, scaleMultiplier]);
+
+  useEffect(() => {
+    if (!is3DAsset || useStaticThumb || !containerRef.current || !window.THREE) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('transparent');
+    scene.background = null;
 
-    let camera;
-    if (isometric) {
-        camera = new THREE.OrthographicCamera(-100, 100, 100, -100, 0.1, 1000);
-        camera.position.set(100, 100, 100);
-        camera.lookAt(0, 0, 0);
-    } else {
-        camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
-        camera.position.set(0, 50, 150);
-        camera.lookAt(0, 0, 0);
-    }
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+    camera.position.set(0, 50, 150);
+    camera.lookAt(0, 0, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setSize(size, size);
@@ -2613,10 +2763,8 @@ function GLBPreview({ url, flipX, size = 72, is3D = false, autoRotate = true, is
     renderer.toneMappingExposure = 0.85;
     containerRef.current.appendChild(renderer.domElement);
 
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.28);
-    scene.add(ambientLight);
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0xd4e2f5, 0.35);
-    scene.add(hemiLight);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.28));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xd4e2f5, 0.35));
     const dirLight = new THREE.DirectionalLight(0xffffff, 0.55);
     dirLight.position.set(5, 10, 7);
     scene.add(dirLight);
@@ -2625,29 +2773,29 @@ function GLBPreview({ url, flipX, size = 72, is3D = false, autoRotate = true, is
     scene.add(backLight);
 
     const loader = new THREE.GLTFLoader();
+    let dracoLoader = null;
     if (window.THREE.DRACOLoader) {
-      const dracoLoader = new window.THREE.DRACOLoader();
+      dracoLoader = new window.THREE.DRACOLoader();
       dracoLoader.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/libs/draco/');
       loader.setDRACOLoader(dracoLoader);
     }
+
+    let isMounted = true;
     let model;
     loader.load(url, (gltf) => {
+      if (!isMounted) {
+        __disposeSceneResources(gltf.scene);
+        return;
+      }
       model = gltf.scene;
-      
-      // Compute bounding box to center and scale
       const box = new THREE.Box3().setFromObject(model);
-      const size = box.getSize(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z);
-      const scale = (isometric ? 80 : 50) * scaleMultiplier / maxDim;
+      const dim = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(dim.x, dim.y, dim.z) || 1;
+      const scale = 50 * scaleMultiplier / maxDim;
       model.scale.set(scale, scale, scale);
-      
       const center = box.getCenter(new THREE.Vector3());
-      model.position.x = -center.x * scale;
-      model.position.y = -center.y * scale;
-      model.position.z = -center.z * scale;
-
+      model.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
       model.rotation.y = flipX ? 0 : Math.PI;
-
       scene.add(model);
     });
 
@@ -2660,40 +2808,27 @@ function GLBPreview({ url, flipX, size = 72, is3D = false, autoRotate = true, is
     animate();
 
     return () => {
+      isMounted = false;
       cancelAnimationFrame(animationId);
-
-      scene.traverse((child) => {
-        if (child.isMesh) {
-          if (child.geometry) child.geometry.dispose();
-          if (child.material) {
-            const disposeMat = (mat) => {
-              if (mat.map) mat.map.dispose();
-              if (mat.lightMap) mat.lightMap.dispose();
-              if (mat.bumpMap) mat.bumpMap.dispose();
-              if (mat.normalMap) mat.normalMap.dispose();
-              if (mat.specularMap) mat.specularMap.dispose();
-              if (mat.envMap) mat.envMap.dispose();
-              mat.dispose();
-            };
-            if (Array.isArray(child.material)) {
-              child.material.forEach(disposeMat);
-            } else {
-              disposeMat(child.material);
-            }
-          }
-        }
-      });
-
+      __disposeSceneResources(scene);
+      if (dracoLoader) {
+        try { dracoLoader.dispose(); } catch (e) {}
+      }
       renderer.dispose();
+      try { renderer.forceContextLoss(); } catch (e) {}
       if (containerRef.current && renderer.domElement) {
         containerRef.current.removeChild(renderer.domElement);
       }
     };
-  }, [url, flipX]);
+  }, [is3DAsset, useStaticThumb, url, flipX, size, autoRotate, scaleMultiplier]);
 
-  const is3DUrl = (u, flag) => u && !u.startsWith('data:image/') && (u.includes('.glb') || u.includes('.gltf') || u.startsWith('data:') || flag);
   if (!url) return <i className="fa-solid fa-image" style={{ color: 'var(--fg-4)', fontSize: 24 }}></i>;
-  if (!is3DUrl(url, is3D)) return <img src={url} style={{ width: '100%', height: '100%', objectFit: 'contain', transform: flipX ? 'scaleX(-1)' : 'none' }} />;
+  if (!is3DAsset) return <img src={url} style={{ width: '100%', height: '100%', objectFit: 'contain', transform: flipX ? 'scaleX(-1)' : 'none' }} />;
+  if (useStaticThumb) {
+    return thumbSrc
+      ? <img src={thumbSrc} alt="" style={{ width: size, height: size, objectFit: 'contain', pointerEvents: 'none' }} draggable={false} />
+      : <div style={{ width: size, height: size, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><i className="fa-solid fa-cube" style={{ color: 'var(--fg-4)', fontSize: Math.min(20, size * 0.35), opacity: 0.5 }}></i></div>;
+  }
 
   return <div ref={containerRef} style={{ width: size, height: size }} />;
 }
@@ -2806,6 +2941,7 @@ window.ThreeAreaPainter = function({ tiles, onTileClick, viewMode }) {
       });
 
       renderer.dispose();
+      try { renderer.forceContextLoss(); } catch (e) {}
       if (containerRef.current && renderer.domElement) {
          containerRef.current.removeChild(renderer.domElement);
       }

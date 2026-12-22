@@ -83,7 +83,7 @@ function ToothIcon({ size = 220, golden = false }) {
  * Renders a ring of toothbrushes around the main tooth.
  * Each purchase of "brush" adds one toothbrush (max 100).
  */
-function ToothbrushRing({ count, radius = 180 }) {
+const ToothbrushRing = React.memo(function ToothbrushRing({ count, radius = 180 }) {
   const max = 100;
   const displayCount = Math.min(count || 0, max);
 
@@ -154,7 +154,7 @@ function ToothbrushRing({ count, radius = 180 }) {
       })}
     </div>
   );
-}
+});
 
 function StatTile({ label, value, sub, icon, accent, onHelpEnter, onHelpLeave }) {
   return (
@@ -1426,12 +1426,10 @@ function GameTour({ step, lang, onNext, onPrev, onClose, dontShowAgain, onToggle
   ];
 
   const current = steps[step];
-  if (!current) return null;
-
   const [rect, setRect] = React.useState(null);
 
   React.useLayoutEffect(() => {
-    if (current.targetId) {
+    if (current && current.targetId) {
       const el = document.getElementById(current.targetId);
       if (el) {
         setRect(el.getBoundingClientRect());
@@ -1441,7 +1439,9 @@ function GameTour({ step, lang, onNext, onPrev, onClose, dontShowAgain, onToggle
     } else {
       setRect(null);
     }
-  }, [step, current.targetId]);
+  }, [step, current?.targetId]);
+
+  if (!current) return null;
 
   const handleClose = () => {
     setClosing(true);
@@ -2127,7 +2127,10 @@ window.Tooth3DViewer = function ({ glbData, textureUrl, onClick, onPointerDownOu
 
       if (mountRef.current) mountRef.current.innerHTML = '';
       if (renderer) {
-        try { renderer.dispose(); } catch (e) { }
+        try {
+          renderer.dispose();
+          renderer.forceContextLoss();
+        } catch (e) { }
       }
 
       // Nullify all references for GC
@@ -2487,7 +2490,8 @@ function InteractiveClinicMap({ state, onAssetAction }) {
           const interest = asset?.interestRate !== undefined ? asset.interestRate : 1.15;
           const price = Math.floor((asset?.price || 0) * Math.pow(interest, count));
           if ((latestState.current.teeth || 0) >= price) {
-            addFloatingText(localX, localY - 80, `-${window.formatNumber ? window.formatNumber(price) : price}`);
+            const fmtPrice = window.formatNum ? window.formatNum(price) : (window.formatNumber ? window.formatNumber(price) : price);
+            addFloatingText(localX, localY - 80, `-${fmtPrice}`);
             if (window.playTone) {
               window.playTone(1200, 0.05, 'square', 0.1);
               setTimeout(() => window.playTone(1600, 0.1, 'square', 0.1), 80);
@@ -3301,20 +3305,27 @@ function InteractiveClinicMap({ state, onAssetAction }) {
 }
 
 function ClinicModal({ isOpen, onClose, state, lang, username, onSaveName, onAssetAction }) {
-  if (!isOpen) return null;
-
   const [tempName, setTempName] = React.useState(state.clinicName || (lang === 'es' ? `Clínica de ${username}` : `${username}'s Clinic`));
   const [dragState, setDragState] = React.useState(null);
   const [activeTab, setActiveTab] = React.useState('assets');
 
   React.useEffect(() => {
+    if (isOpen) {
+      setTempName(state.clinicName || (lang === 'es' ? `Clínica de ${username}` : `${username}'s Clinic`));
+    }
+  }, [isOpen, state.clinicName, lang, username]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
     const handleDragStart = (e) => {
       window.currentDraggingAssetId = e.detail.id; // set global for InteractiveClinicMap
       setDragState({ id: e.detail.id, isRecycledInst: e.detail.isRecycledInst, iconUrl: e.detail.iconUrl, x: e.detail.clientX, y: e.detail.clientY, offsetX: e.detail.offsetX || 0, offsetY: e.detail.offsetY || 0, isFromMap: e.detail.isFromMap, flipX: e.detail.flipX, mapScale: e.detail.mapScale, assetScale: e.detail.assetScale, is3D: e.detail.is3D });
     };
     window.addEventListener('clinicAssetDragStart', handleDragStart);
     return () => window.removeEventListener('clinicAssetDragStart', handleDragStart);
-  }, []);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
 
   const handlePointerMove = (e) => {
     if (dragState) {

@@ -4,7 +4,7 @@ const { useState: useStateG, useEffect: useEffectG, useMemo: useMemoG, useCallba
 const ADMIN_PASSWORD = 'M1cuent@01';
 
 // ── Leaderboard hook ────────────────────────────────────────────────────────
-function useCloudLeaderboard({ pollMs = 15000, enabled = true } = {}) {
+function useCloudLeaderboard({ pollMs = 45000, enabled = true } = {}) {
   const [state, setState] = useStateG({ loading: true, error: null, scores: [], lastUpdate: 0 });
   const refresh = useCallbackG(async () => {
     setState(s => ({ ...s, loading: true, error: null }));
@@ -16,7 +16,10 @@ function useCloudLeaderboard({ pollMs = 15000, enabled = true } = {}) {
   useEffectG(() => {
     if (!enabled) return;
     refresh();
-    const id = setInterval(refresh, pollMs);
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      refresh();
+    }, pollMs);
     return () => clearInterval(id);
   }, [enabled, pollMs, refresh]);
   return { ...state, refresh };
@@ -267,7 +270,7 @@ function LeaderboardBody({ lb, lang, currentUser, renderRowExtra, extraColumns =
 }
 
 function LeaderboardPanel({ username, lang }) {
-  const lb = useCloudLeaderboard({ pollMs: 15000 });
+  const lb = useCloudLeaderboard({ pollMs: 45000 });
   
   // Force sync when opening the panel
   useEffectG(() => {
@@ -737,7 +740,7 @@ function Gate({ lang, onLangChange, onSelectUser, onCreateUser, onAdminAccess, o
   const [loading, setLoading] = useStateG(false);
   const [showLb, setShowLb] = useStateG(false);
   const [showAdminPw, setShowAdminPw] = useStateG(false);
-  const lb = useCloudLeaderboard({ pollMs: 15000 });
+  const lb = useCloudLeaderboard({ pollMs: 45000 });
 
   // Anti-bot security states
   const [websiteField, setWebsiteField] = useStateG('');
@@ -840,6 +843,13 @@ function Gate({ lang, onLangChange, onSelectUser, onCreateUser, onAdminAccess, o
       const res = await window.cloudAuthenticate(finalName, password);
       if (res.ok) {
         onSelectUser(finalName, res.player, password);
+      } else if (res.isNetworkError) {
+        const localSave = window.loadUserSave ? window.loadUserSave(finalName) : null;
+        if (localSave && (!localSave.password || localSave.password === password)) {
+          onSelectUser(finalName, localSave, password);
+        } else {
+          setError(lang === 'es' ? 'Sin conexión con la base de datos. Intenta más tarde.' : 'Cannot connect to database. Please try again later.');
+        }
       } else {
         setError(lang === 'es' ? 'Contraseña incorrecta' : 'Invalid password');
       }
@@ -900,7 +910,12 @@ function Gate({ lang, onLangChange, onSelectUser, onCreateUser, onAdminAccess, o
               type="button"
               onClick={async () => {
                  setLoading(true);
-                 await window.cloudLoginWithGoogle();
+                 setError('');
+                 const res = await window.cloudLoginWithGoogle();
+                 if (!res || !res.ok) {
+                   setLoading(false);
+                   setError(lang === 'es' ? 'No se pudo conectar con Google (servidor no disponible).' : 'Could not connect with Google (server unavailable).');
+                 }
               }}
               className="app-btn"
               style={{
@@ -934,6 +949,11 @@ function Gate({ lang, onLangChange, onSelectUser, onCreateUser, onAdminAccess, o
               <i className="fa-solid fa-user-pen"></i>
               {lang === 'es' ? 'Continuar registro manual' : 'Continue manual registration'}
             </button>
+            {error && (
+              <div style={{ fontSize: 12, color: '#c33', fontFamily: 'var(--font-sans)', textAlign: 'center' }}>
+                {error}
+              </div>
+            )}
           </div>
         )}
 
@@ -1101,9 +1121,13 @@ function Gate({ lang, onLangChange, onSelectUser, onCreateUser, onAdminAccess, o
                   const res = await window.cloudAuthenticate(name, pass);
                   if (res.ok) {
                     onSelectUser(name, res.player, pass);
+                  } else if (res.isNetworkError) {
+                    onSelectUser(name, save, pass);
                   } else {
                     onLogoutDeviceUser();
                   }
+                } else if (save) {
+                  onSelectUser(name, save, null);
                 } else {
                   onLogoutDeviceUser();
                 }

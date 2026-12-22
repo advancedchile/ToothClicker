@@ -13,7 +13,7 @@ window.initializeGameContent = function(dbContent, isTemplate = false) {
       xpUpgrades: JSON.parse(JSON.stringify(window.XP_UPGRADES || [])),
       levelUpgrades: JSON.parse(JSON.stringify(window.LEVEL_UPGRADES || [])),
       storeUpgrades: JSON.parse(JSON.stringify(window.STORE_UPGRADES || [])),
-      music: JSON.parse(JSON.stringify(window.MUSIC || []))
+      music: JSON.parse(JSON.stringify(window.MUSIC || window.MUSIC_TRACKS || []))
     };
   }
 

@@ -389,7 +389,7 @@ window.AdminSeasons = function({ lang }) {
                               </div>
                               <div style={{ color: 'var(--fg-2)', display: 'flex', gap: 12 }}>
                                 <span><i className="fa-solid fa-star" style={{ color: '#f59e0b', fontSize: 10 }}></i> P{p.prestigeCount}</span>
-                                <span><i className="fa-solid fa-tooth" style={{ color: '#38bdf8', fontSize: 10 }}></i> {window.formatNumber ? window.formatNumber(p.teeth) : p.teeth}</span>
+                                <span><i className="fa-solid fa-tooth" style={{ color: '#38bdf8', fontSize: 10 }}></i> {window.formatNum ? window.formatNum(p.teeth) : (window.formatNumber ? window.formatNumber(p.teeth) : p.teeth)}</span>
                               </div>
                             </div>
                           ))

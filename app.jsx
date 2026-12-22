@@ -346,6 +346,9 @@ window.LedMarquee = LedMarquee;
 function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLangChange, onLogout, onDeleteUser, numFormat: initialNumFormat, onNumFormatChange, onBackToAdmin, activeSeasonConfig, isSeasonModalOpen }) {
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 768);
   const isAdmin = username === 'James';
+  const [lang, setLangLocal] = useState(initialLang);
+  const [numFormat, setNumFormatLocal] = useState(initialNumFormat || 'short');
+  if (typeof window !== 'undefined') {window.__numFormat = numFormat;window.__lang = lang;}
   
   const [seasonTimeLeft, setSeasonTimeLeft] = useState(null);
   const [seasonEndModalData, setSeasonEndModalData] = useState(null);
@@ -566,9 +569,6 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
     return { ...base, lastTick: Date.now() };
   });
   const [showWelcomeBack, setShowWelcomeBack] = useState(() => !!offlineInfo);
-  const [lang, setLangLocal] = useState(initialLang);
-  const [numFormat, setNumFormatLocal] = useState(initialNumFormat || 'short');
-  if (typeof window !== 'undefined') {window.__numFormat = numFormat;window.__lang = lang;}
   const fmt = useCallback((n, kd = false) => window.formatNumWithMode(n, numFormat, lang, kd), [numFormat, lang]);
   const [soundOn, setSoundOn] = useState(() => localStorage.getItem(SOUND_KEY) !== '0');
   const [visualEffects, setVisualEffects] = useState(() => localStorage.getItem('tooth-clicker-visual-effects') !== '0');
@@ -1062,9 +1062,31 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
         const fixedLifetimeEarned = Math.max((s.lifetimeEarned || 0) + earned, s.teeth + earned);
         return { ...s, teeth: s.teeth + earned, totalEarned: fixedTotalEarned, lifetimeEarned: fixedLifetimeEarned, timePlayed: s.timePlayed + dt, lastTick: now, xp: newXP, level: newLevel };
       });
-    }, 100);
+    }, 200);
     return () => clearInterval(interval);
   }, []);
+
+  const pushScore = useCallback((stateOverride, isLeaving = false) => {
+    const s = stateOverride || stateRef.current;
+    if (!s || !username) return;
+    const ban = window.AntiCheat.getBanData(username);
+    const entry = { 
+      name: username, 
+      password: s.password,
+      sessionId,
+      totalEarned: s.lifetimeEarned || s.totalEarned || 0, 
+      prestige: s.prestige || 0, 
+      prestigeCount: s.prestigeCount || 0, 
+      timePlayed: s.timePlayed || 0, 
+      teeth: s.teeth || 0, 
+      clinicName: s.clinicName, 
+      level: s.level || 0,
+      saveData: { ...s, isOnline: !isLeaving, _sig: window.generateSig({ ...s, name: username }) }, 
+      banUntil: ban.until,
+      banIndefinite: ban.until === -1
+    };
+    window.cloudSubmitScore(entry);
+  }, [username, sessionId]);
 
   // Autosave
   const doManualSave = useCallback(() => {
@@ -1091,49 +1113,32 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
     }
   }, [hasSeenTour, state.totalEarned, currentTourStep, isSeasonModalOpen, dontShowTourAgain, username]);
 
-  const pushScore = useCallback((stateOverride, isLeaving = false) => {
-    const s = stateOverride || stateRef.current;
-    if (!s || !username) return;
-    const ban = window.AntiCheat.getBanData(username);
-    const entry = { 
-      name: username, 
-      password: s.password,
-      sessionId,
-      totalEarned: s.lifetimeEarned || s.totalEarned || 0, 
-      prestige: s.prestige || 0, 
-      prestigeCount: s.prestigeCount || 0, 
-      timePlayed: s.timePlayed || 0, 
-      teeth: s.teeth || 0, 
-      clinicName: s.clinicName, 
-      level: s.level || 0,
-      saveData: { ...s, isOnline: !isLeaving, _sig: window.generateSig({ ...s, name: username }) }, 
-      banUntil: ban.until,
-      banIndefinite: ban.until === -1
-    };
-    window.cloudSubmitScore(entry);
-  }, [username, sessionId]);
-
   useEffect(() => {
     window.forcePushScore = pushScore;
     const first = setTimeout(() => pushScore(), 1500);
-    const id = setInterval(() => pushScore(), 15000);
+    const id = setInterval(() => {
+      if (!document.hidden) pushScore();
+    }, 30000);
     const handleLeave = () => pushScore(null, true);
-    window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') handleLeave(); });
+    const onVisibilityChange = () => { if (document.visibilityState === 'hidden') handleLeave(); };
+    window.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', handleLeave);
     return () => {
       delete window.forcePushScore; 
       clearTimeout(first);
       clearInterval(id);
-      window.removeEventListener('visibilitychange', handleLeave);
+      window.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', handleLeave);
       handleLeave();
     };
   }, [pushScore]);
 
+  const timePlayedMinute = Math.floor((state.timePlayed || 0) / 60);
+
   // Achievement checker
   useEffect(() => {
     const newUnlocks = [];
-    for (const a of window.ACHIEVEMENTS) {
+    for (const a of (window.ACHIEVEMENTS || [])) {
       if (!state.achievements[a.id] && !processedAchievementsRef.current.has(a.id) && typeof a.check === 'function' && a.check(state)) {
         newUnlocks.push(a);
         processedAchievementsRef.current.add(a.id);
@@ -1162,7 +1167,7 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
       
       if (soundRef.current) {window.playTone(660, 0.12, 'triangle', 0.06);setTimeout(() => window.playTone(880, 0.12, 'triangle', 0.06), 100);}
     }
-  }, [state.totalClicks, state.totalEarned, state.lifetimeEarned, state.generators, state.prestige, state.goldenClicks, state.clickUpgrades, state.timePlayed, state.feedbackSent]);
+  }, [state.totalClicks, state.totalEarned, state.lifetimeEarned, state.generators, state.prestige, state.goldenClicks, state.clickUpgrades, timePlayedMinute, state.feedbackSent]);
 
   // Track continuous play session time
   const sessionStartTime = useRef(null);
@@ -1259,10 +1264,10 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
   // Handle Fixed Playtime Custom Messages (milestone >= 0)
   useEffect(() => {
     if (customMessages.length === 0) return;
-    const currentMin = Math.floor(state.timePlayed / 60);
+    const currentMin = timePlayedMinute;
     customMessages.forEach(m => {
       if (typeof m.milestone === 'number' && m.milestone >= 0 && m.milestone === currentMin) {
-        if (!shownFixedMessagesRef.current.has(m.id) && state.level >= (m.levelReq || 0)) {
+        if (!shownFixedMessagesRef.current.has(m.id) && (stateRef.current?.level || 0) >= (m.levelReq || 0)) {
           shownFixedMessagesRef.current.add(m.id);
           setBossMsg({
             who: m.who,
@@ -1287,7 +1292,7 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
         }
       }
     });
-  }, [state.timePlayed, customMessages]);
+  }, [timePlayedMinute, customMessages]);
 
   // Load custom messages on mount
   useEffect(() => {
@@ -1297,19 +1302,12 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
     ]).then(([res, setRes]) => {
       let msgs = res.ok ? res.messages : [];
       
-      // Force all seeded messages that currently have a positive milestone in the old database to milestone: -1 (Random/Collaborator)
-      // Since seed IDs are not persisted in the database (they are stored as autogenerated UUIDs), we identify the old seed list
-      // by checking if the number of messages with non-random milestones (milestone !== -1) is very large (> 100).
       const oldSeedCount = msgs.filter(m => m.milestone !== -1).length;
       if (oldSeedCount > 100) {
-        let migrated = msgs.map(m => ({ ...m, milestone: -1 }));
-        window.cloudSaveCustomMessages(migrated);
-        msgs = migrated;
-      } else if (msgs.length < 600 && window.getBossMessagesSeed) {
-        // Fallback for new empty databases
-        const seed = window.getBossMessagesSeed();
-        window.cloudSaveCustomMessages(seed);
-        msgs = seed;
+        msgs = msgs.map(m => ({ ...m, milestone: -1 }));
+      } else if (msgs.length === 0 && window.getBossMessagesSeed) {
+        // Local in-memory fallback without overwriting the shared DB table
+        msgs = window.getBossMessagesSeed();
       }
 
       // Apply name fallback to any message missing a name using window.EMPLOYEE_NAMES
@@ -4398,8 +4396,39 @@ function App() {
   const [screen, setScreen] = useState("gate");
   const [users, setUsers] = useState(() => loadUsers());
   const [gameContentReady, setGameContentReady] = useState(false);
+  const [adminBundleReady, setAdminBundleReady] = useState(() => !!window.AdminLayout);
   const [seasonModalData, setSeasonModalData] = useState(null);
   const [activeSeasonConfig, setActiveSeasonConfig] = useState(null);
+
+  useEffect(() => {
+    if (screen !== 'admin' || window.AdminLayout) {
+      if (window.AdminLayout && !adminBundleReady) setAdminBundleReady(true);
+      return;
+    }
+    let cancelled = false;
+    const existing = document.getElementById('admin-bundle-script');
+    if (existing) {
+      const check = setInterval(() => {
+        if (window.AdminLayout) {
+          clearInterval(check);
+          if (!cancelled) setAdminBundleReady(true);
+        }
+      }, 50);
+      return () => { cancelled = true; clearInterval(check); };
+    }
+    const script = document.createElement('script');
+    script.id = 'admin-bundle-script';
+    script.src = 'bundle/admin.bundle.js?v=' + (window.__BUILD_VERSION || Date.now());
+    script.onload = () => {
+      if (!cancelled) setAdminBundleReady(true);
+    };
+    script.onerror = (err) => {
+      console.error('Failed to load admin bundle:', err);
+      if (!cancelled) setScreen('gate');
+    };
+    document.body.appendChild(script);
+    return () => { cancelled = true; };
+  }, [screen, adminBundleReady]);
 
   useEffect(() => {
     const initContent = async () => {
@@ -4413,13 +4442,17 @@ function App() {
 
         if (window.cloudFetchGameContent) {
           const res = await window.cloudFetchGameContent();
-          window.initializeGameContent(res.ok ? res.content : null);
-        } else {
+          if (window.initializeGameContent) {
+            window.initializeGameContent(res.ok ? res.content : null);
+          }
+        } else if (window.initializeGameContent) {
           window.initializeGameContent(null);
         }
       } catch (e) {
         console.error("Failed to fetch game content", e);
-        window.initializeGameContent(null);
+        if (window.initializeGameContent) {
+          window.initializeGameContent(null);
+        }
       }
       setGameContentReady(true);
     };
@@ -4529,9 +4562,11 @@ function App() {
   // Global reset check and settings sync
   useEffect(() => {
     const syncData = async () => {
+      if (document.hidden) return;
       try {
         const res = await window.cloudFetchLeaderboard();
-        if (res.ok && res.lastResetAt) {
+        if (!res.ok) return;
+        if (res.lastResetAt) {
           const localReset = parseInt(localStorage.getItem(LAST_RESET_KEY) || '0');
           if (res.lastResetAt > localReset) {
             console.log("Global reset detected. Wiping local progress...", res.lastResetAt);
@@ -4617,7 +4652,7 @@ function App() {
     };
     
     syncData();
-    const id = setInterval(syncData, 15000);
+    const id = setInterval(syncData, 45000);
     return () => clearInterval(id);
   }, [username, sessionId]);
   useEffect(() => {
@@ -4646,9 +4681,9 @@ function App() {
     if (!cleaned || !password) return;
     if (checkBan(cleaned)) return;
     
-    // Register in cloud
+    // Register in cloud (with graceful local fallback if database is unreachable)
     const res = await window.cloudRegister(cleaned, password, defaultState());
-    if (!res.ok) {
+    if (!res.ok && !res.isNetworkError) {
       if (res.error === 'El jugador ya existe' && password === 'oauth') {
         // Attempt to auto-link if it's an orphaned Google account
         const linkRes = await window.cloudLinkGoogleAccount(cleaned, 'oauth');
@@ -4666,9 +4701,13 @@ function App() {
     }
 
     const isGoogle = password === 'oauth';
-    const initialLocalState = { ...defaultState(), password, googleLinked: isGoogle };
+    const existingLocal = loadUserSave(cleaned);
+    const initialLocalState = existingLocal
+      ? { ...defaultState(), ...existingLocal, password, googleLinked: isGoogle || existingLocal.googleLinked }
+      : { ...defaultState(), password, googleLinked: isGoogle };
 
-    const updated = [...loadUsers(), cleaned];
+    const currentUsersList = loadUsers();
+    const updated = currentUsersList.includes(cleaned) ? currentUsersList : [...currentUsersList, cleaned];
     saveUsers(updated);
     localStorage.setItem(DEVICE_USER_KEY, cleaned);
     
@@ -4825,6 +4864,13 @@ function App() {
   }
 
   if (screen === 'admin') {
+    if (!adminBundleReady || !window.AdminLayout) {
+      return (
+        <div style={{ width: '100vw', height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-1)', color: 'var(--fg-1)' }}>
+          <i className="fa-solid fa-circle-notch fa-spin" style={{ fontSize: 32, color: 'var(--primary-i100)' }}></i>
+        </div>
+      );
+    }
 
     return (
       <window.AdminLayout
