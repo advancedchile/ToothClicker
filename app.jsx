@@ -1400,23 +1400,6 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
   useEffect(() => { activeEffectsRef.current = activeBonusEffects; }, [activeBonusEffects]);
   useEffect(() => { spawnedBonusesRef.current = spawnedBonuses; }, [spawnedBonuses]);
 
-  // Handle hold auto-click
-  useEffect(() => {
-    const holdBonus = activeBonusEffects.find(e => e.until > Date.now() && e.type === 'hold');
-    if (isMainMouseDown && holdBonus) {
-      const cps = holdBonus.cps || 10;
-      const msPerClick = Math.max(10, 1000 / cps);
-      const interval = setInterval(() => {
-        const rect = mainToothRef.current?.getBoundingClientRect() || { width: 300, height: 300, left: window.innerWidth/2 - 150, top: window.innerHeight/2 - 150 };
-        const x = rect.left + rect.width / 2 + (Math.random() - 0.5) * 40;
-        const y = rect.top + rect.height / 2 + (Math.random() - 0.5) * 40;
-        performClick(x, y);
-      }, msPerClick);
-      return () => clearInterval(interval);
-    }
-  }, [isMainMouseDown, activeBonusEffects, performClick]);
-
-
   const performClick = useCallback((x, y) => {
     if (cheatLevel > 0) return;
     const gain = perClickRef.current;
@@ -1493,6 +1476,22 @@ function Game({ username, saved: cloudSaved, sessionId, lang: initialLang, onLan
     setClickPulse((p) => p + 1);
     if (soundRef.current) window.playTone(520 + Math.random() * 40, 0.06, 'sine', 0.03);
   }, []);
+
+  // Handle hold auto-click
+  useEffect(() => {
+    const holdBonus = activeBonusEffects.find(e => e.until > Date.now() && e.type === 'hold');
+    if (isMainMouseDown && holdBonus) {
+      const cps = holdBonus.cps || 10;
+      const msPerClick = Math.max(10, 1000 / cps);
+      const interval = setInterval(() => {
+        const rect = mainToothRef.current?.getBoundingClientRect() || { width: 300, height: 300, left: window.innerWidth/2 - 150, top: window.innerHeight/2 - 150 };
+        const x = rect.left + rect.width / 2 + (Math.random() - 0.5) * 40;
+        const y = rect.top + rect.height / 2 + (Math.random() - 0.5) * 40;
+        performClick(x, y);
+      }, msPerClick);
+      return () => clearInterval(interval);
+    }
+  }, [isMainMouseDown, activeBonusEffects, performClick]);
 
   const handleClick = useCallback((e) => {
     const rect = e.currentTarget.getBoundingClientRect();
